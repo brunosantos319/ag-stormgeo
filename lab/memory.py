@@ -10,6 +10,11 @@ class MemoryKind(str, Enum):
     WORKING = "working"
     SEMANTIC = "semantic"
     EPISODIC = "episodic"
+    PROCEDURAL = "procedural"
+
+class MemorySharing(str, Enum):
+    PRIVATE = "private"
+    SHARED = "shared"
 
 class MemoryScope(str, Enum):
     USER = "user"
@@ -26,6 +31,7 @@ class MemoryRecord:
     content: str
     kind: MemoryKind
     scope: MemoryScope
+    sharing: MemorySharing
     retention: Retention
     created_at: float
     expires_at: float | None = None
@@ -50,7 +56,8 @@ class MemoryStore:
         self._next_id = 1
 
     def remember(self, content: str, *, kind: MemoryKind, scope: MemoryScope,
-                 now: float, retention: Retention = Retention.LONG_TERM,
+                 now: float, sharing: MemorySharing = MemorySharing.PRIVATE,
+                 retention: Retention = Retention.LONG_TERM,
                  ttl_seconds: float | None = None, importance: float = 0.5,
                  tags: Iterable[str] = (), sensitive: bool = False) -> MemoryRecord | None:
         if not content.strip() or sensitive or kind is MemoryKind.WORKING:
@@ -62,7 +69,7 @@ class MemoryStore:
         expires_at = now + ttl_seconds if ttl_seconds is not None else None
         record = MemoryRecord(
             id=f"mem-{self._next_id}", content=content.strip(), kind=kind, scope=scope,
-            retention=retention, created_at=now, expires_at=expires_at,
+            sharing=sharing, retention=retention, created_at=now, expires_at=expires_at,
             importance=min(max(importance, 0.0), 1.0), tags=tuple(tags),
         )
         self._records[record.id] = record
@@ -79,10 +86,11 @@ class MemoryStore:
             kind = MemoryKind(str(candidate.get("kind", MemoryKind.SEMANTIC.value)))
             scope = MemoryScope(str(candidate.get("scope", MemoryScope.AGENT.value)))
             retention = Retention(str(candidate.get("retention", Retention.LONG_TERM.value)))
+            sharing = MemorySharing(str(candidate.get("sharing", MemorySharing.PRIVATE.value)))
             ttl = candidate.get("ttl_seconds")
             record = self.remember(
-                content, kind=kind, scope=scope, now=now, retention=retention,
-                ttl_seconds=float(ttl) if ttl is not None else None,
+                content, kind=kind, scope=scope, now=now, sharing=sharing,
+                retention=retention, ttl_seconds=float(ttl) if ttl is not None else None,
                 importance=float(candidate.get("importance", 0.5)),
                 tags=tuple(str(tag) for tag in candidate.get("tags", ())),
             )
@@ -91,7 +99,8 @@ class MemoryStore:
         return extracted
 
     def retrieve(self, query: str, *, now: float, scope: MemoryScope | None = None,
-                 kind: MemoryKind | None = None, limit: int = 5) -> list[MemoryRecord]:
+                 kind: MemoryKind | None = None, sharing: MemorySharing | None = None,
+                 limit: int = 5) -> list[MemoryRecord]:
         terms = set(re.findall(r"[\w-]+", query.casefold()))
         if not terms or limit <= 0:
             return []
@@ -102,6 +111,8 @@ class MemoryStore:
             if scope is not None and record.scope is not scope:
                 continue
             if kind is not None and record.kind is not kind:
+                continue
+            if sharing is not None and record.sharing is not sharing:
                 continue
             haystack = set(re.findall(r"[\w-]+", (record.content + " " + " ".join(record.tags)).casefold()))
             overlap = len(terms & haystack)
@@ -115,7 +126,10 @@ class MemoryStore:
             return ""
         parts = []
         for record in self.retrieve(query, now=now):
-            part = f"[{record.scope.value}/{record.kind.value}] {record.content}"
+            label = f"{record.scope.value}/{record.kind.value}"
+            if record.sharing is MemorySharing.SHARED:
+                label += "/shared"
+            part = f"[{label}] {record.content}"
             prefix = " | " if parts else ""
             remaining = max_chars - len(" | ".join(parts)) - len(prefix)
             if remaining <= 0:
